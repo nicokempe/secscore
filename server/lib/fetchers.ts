@@ -1,13 +1,10 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { $fetch, type FetchOptions } from 'ofetch';
 import { useLogger } from '~/composables/useLogger';
+import exploitDbRecords from '~~/server/data/exploitdb-index.json';
 import { FETCH_TIMEOUT_MS, UPSTREAM_USER_AGENT } from '~~/server/lib/constants';
 import type { CvssTemporalMultipliers, CveMetadata, EpssSignal, ExploitEvidence, OsvAffectedPackage } from '~/types/secscore.types';
 import type {
-  ExploitDbRecord,
   HttpErrorLike,
-  NvdConfigurationNode,
   NvdCve,
   NvdCvssMetric,
   NvdResponse,
@@ -43,8 +40,6 @@ const CVSS_V3_RC_TEXT: Record<string, number> = {
   REASONABLE: 0.96,
   UNKNOWN: 0.92,
 };
-
-let exploitDbRecords: ExploitDbRecord[] | null = null;
 
 /**
  * Narrows thrown values to the `HttpErrorLike` shape used across fetch helpers.
@@ -88,7 +83,9 @@ async function withRetries<T>(operation: () => Promise<T>, retries = RETRY_ATTEM
     }
     catch (error) {
       lastError = error;
-      if (attempt === retries) {
+      const status = isHttpErrorLike(error) ? error.statusCode : undefined;
+      const isPermanent = status !== undefined && status >= 400 && status < 500 && status !== 408 && status !== 429;
+      if (attempt === retries || isPermanent) {
         break;
       }
       const jitter = RETRY_DELAY_MIN_MS + Math.floor(Math.random() * (RETRY_DELAY_MAX_MS - RETRY_DELAY_MIN_MS + 1));
@@ -270,31 +267,30 @@ async function fetchJson<T>(url: string, options: FetchOptions<'json'>): Promise
   }));
 }
 
+/** Parses NVD's UTC publication timestamps, including those without an explicit offset. */
+function normalizeNvdDate(value: string | undefined): string | null {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const timestamp = Date.parse(/(?:Z|[+-]\d{2}:?\d{2})$/iu.test(value) ? value : `${value}Z`);
+  return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null;
+}
+
 /**
  * Fetches CVE metadata from the NVD v2 API and normalizes it into the service shape.
  */
 export async function fetchNvdMetadata(cveId: string): Promise<CveMetadata> {
-  const defaultMetadata: CveMetadata = {
-    cveId,
-    publishedDate: null,
-    description: null,
-    cvssBase: null,
-    cvssVector: null,
-    cvssVersion: null,
-    temporalMultipliers: { remediationLevel: null, reportConfidence: null },
-    cpe: [],
-    modelVersion: '1',
-  };
-
   try {
     const nvdResponse: NvdResponse = await fetchJson<NvdResponse>('https://services.nvd.nist.gov/rest/json/cves/2.0', {
       method: 'GET',
       query: { cveId },
     });
 
-    const matchingVulnerability = nvdResponse.vulnerabilities?.find(item => item.cve?.id === cveId)
-      ?? nvdResponse.vulnerabilities?.[0];
-    if (!matchingVulnerability?.cve) {
+    const vulnerabilities = nvdResponse.vulnerabilities;
+    if (!Array.isArray(vulnerabilities)) {
+      throw new Error('NVD returned an invalid vulnerability list');
+    }
+    if (vulnerabilities.length === 0) {
       const notFoundError: HttpErrorLike = {
         statusCode: 404,
         message: `CVE ${cveId} not found in NVD`,
@@ -302,35 +298,33 @@ export async function fetchNvdMetadata(cveId: string): Promise<CveMetadata> {
       throw notFoundError;
     }
 
-    const nvdCve: NvdCve = matchingVulnerability.cve;
-    const publishedDate = typeof nvdCve.published === 'string' ? nvdCve.published : null;
+    const nvdCve = vulnerabilities.find(item => item.cve?.id === cveId)?.cve;
+    if (!nvdCve) {
+      throw new Error('NVD returned data for a different CVE');
+    }
     const description = nvdCve.descriptions?.find(entry => entry.lang === 'en')?.value
       ?? nvdCve.descriptions?.[0]?.value
       ?? null;
 
     const selectedCvssMetric = selectCvssMetric(nvdCve);
 
-    const cpeMatches: Set<string> = new Set<string>();
-    const collectCpeFromNodes = (nodes?: NvdConfigurationNode[]): void => {
-      if (!nodes) {
-        return;
-      }
-      for (const node of nodes) {
+    const cpeMatches = new Set<string>();
+    for (const configuration of nvdCve.configurations ?? []) {
+      for (const node of configuration.nodes ?? []) {
+        if (configuration.negate || node.negate) {
+          continue;
+        }
         for (const match of node.cpeMatch ?? []) {
-          if (typeof match.criteria === 'string') {
+          if (match.vulnerable && typeof match.criteria === 'string') {
             cpeMatches.add(match.criteria);
           }
         }
-        if (node.children) {
-          collectCpeFromNodes(node.children);
-        }
       }
-    };
-    collectCpeFromNodes(nvdCve.configurations?.nodes);
+    }
 
     return {
       cveId,
-      publishedDate,
+      publishedDate: normalizeNvdDate(nvdCve.published),
       description,
       cvssBase: selectedCvssMetric.baseScore,
       cvssVector: selectedCvssMetric.vector,
@@ -353,7 +347,8 @@ export async function fetchNvdMetadata(cveId: string): Promise<CveMetadata> {
       ...(isHttpErrorLike(error) ? { statusCode: error.statusCode } : {}),
     };
     logger.warn('nvd.fetch_failed', logMetadata);
-    return defaultMetadata;
+    const upstreamError: HttpErrorLike = { statusCode: 502, message: 'NVD metadata temporarily unavailable' };
+    throw upstreamError;
   }
 }
 
@@ -372,9 +367,9 @@ export async function fetchEpss(cveId: string): Promise<EpssSignal | null> {
       return null;
     }
 
-    const score: number = Number.parseFloat(matchingRecord.epss);
-    const percentile: number = Number.parseFloat(matchingRecord.percentile);
-    if (Number.isNaN(score) || Number.isNaN(percentile)) {
+    const score = parseProbability(matchingRecord.epss);
+    const percentile = parseProbability(matchingRecord.percentile);
+    if (score === null || percentile === null) {
       return null;
     }
 
@@ -396,37 +391,19 @@ export async function fetchEpss(cveId: string): Promise<EpssSignal | null> {
 }
 
 /**
- * Lazily loads and caches the bundled ExploitDB index from disk.
- *
- * The parsed records are filtered to ensure each entry exposes a CVE identifier.
+ * Parses an EPSS value as a probability in the provider's documented range.
  */
-function loadExploitDbIndex(): void {
-  if (exploitDbRecords) {
-    return;
-  }
-  try {
-    const exploitIndexPath: string = resolve(process.cwd(), 'server/data/exploitdb-index.json');
-    const exploitIndexContents: string = readFileSync(exploitIndexPath, 'utf8');
-    const exploitDbPayload: ExploitDbRecord[] = JSON.parse(exploitIndexContents) as ExploitDbRecord[];
-    exploitDbRecords = exploitDbPayload.filter(record => typeof record.cveId === 'string');
-  }
-  catch (error) {
-    const logger: Logger = useLogger();
-    const errorMessage: string = error instanceof Error ? error.message : String(error);
-    logger.warn('exploitdb.index_load_failed', {
-      error: errorMessage,
-    });
-    exploitDbRecords = [];
-  }
+function parseProbability(value: string): number | null {
+  const probability = value.trim() ? Number(value) : Number.NaN;
+  return Number.isFinite(probability) && probability >= 0 && probability <= 1 ? probability : null;
 }
 
 /**
  * Searches the bundled ExploitDB index for entries referencing the provided CVE identifier.
  */
 export function lookupExploitDb(cveId: string): ExploitEvidence[] {
-  loadExploitDbIndex();
   const normalizedCveId: string = cveId.toUpperCase();
-  const matchingRecords: ExploitDbRecord[] = (exploitDbRecords ?? []).filter(record => record.cveId?.toUpperCase() === normalizedCveId);
+  const matchingRecords = exploitDbRecords.filter(record => record.cveId.toUpperCase() === normalizedCveId);
   return matchingRecords.map<ExploitEvidence>(record => ({
     source: 'exploitdb',
     url: record.url ?? null,

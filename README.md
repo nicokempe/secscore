@@ -16,25 +16,24 @@ This Security Score Proof of Concept is a lightweight Nuxt + Nitro web app that 
 
 ## Development Guide
 
-This project is built with **Nuxt 3 + Nitro** and uses **pnpm** as the package manager.
+This project is built with **Nuxt 4 + Nitro** and uses **pnpm** as the package manager.
 
 ### Prerequisites
 
-- [Node.js 22+](https://nodejs.org/en/)
-- [pnpm 9+](https://pnpm.io/) installed globally:
+- [Node.js 22](https://nodejs.org/en/) (22.22.3 or later in the 22.x line, as used in CI)
+- [pnpm](https://pnpm.io/) at the version pinned in `package.json`. Enable Corepack to use that version automatically.
 
   ```bash
   corepack enable
-  corepack prepare pnpm@latest --activate
   ```
 
 ## Data sources & refreshing
 
 | Dataset                                                           | Purpose                                              | Refresh guidance                                                                                                                                                     |
 |-------------------------------------------------------------------|------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| **CISA Known Exploited Vulnerabilities** (`server/data/kev.json`) | Flags vulnerabilities actively exploited in the wild | `curl -s https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json -o server/data/kev.json` then restart (or run `nitro task kev:refresh`) |
-| **ExploitDB snapshot** (`server/data/exploitdb-index.json`)       | Highlights public PoCs with publish dates            | Regenerate the curated JSON with `cveId`, `url`, and `publishedDate`; restart to load                                                                                |
-| **Model parameters** (`model-params/al-params.json`)              | Controls category-specific exploit timing curves     | Adjust `{ mu, lambda, kappa }` and redeploy/restart                                                                                                                  |
+| **CISA Known Exploited Vulnerabilities** (`server/data/kev.json`) | Flags vulnerabilities with evidence of exploitation | Run `nitro task kev:refresh` to refresh the running service, or update the bundled snapshot and rebuild.                                                        |
+| **ExploitDB snapshot** (`server/data/exploitdb-index.json`)       | Highlights public PoCs with publish dates            | Regenerate the curated JSON with `cveId`, `url`, and `publishedDate`, then rebuild.                                                                               |
+| **Model parameters** (`model-params/al-params.json`)              | Controls category-specific exploit timing curves     | Adjust `{ mu, lambda, kappa }`, then rebuild.                                                                                                                     |
 
 ## API surface
 
@@ -42,7 +41,7 @@ This project is built with **Nuxt 3 + Nitro** and uses **pnpm** as the package m
 |-----------------------------|--------|------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `/api/v1/cve/:cveId`        | GET    | Returns normalised CVE metadata plus SecScore context. Validates identifiers, emits cache headers, and tags responses with `SecScore-Model-Version`. |
 | `/api/health`               | GET    | Exposes process uptime, CPU/memory usage, and KEV dataset metadata for monitoring.                                                                   |
-| `/api/internal/refresh-kev` | GET    | Triggers a KEV dataset refresh (protect behind auth when deploying).                                                                                 |
+| `/api/internal/refresh-kev` | POST   | Triggers a KEV dataset refresh when `x-cron-secret` matches `CRON_SECRET`.                                                                             |
 
 The public API routes inherit a per-IP rate limit of 120 requests per hour. Cache hits are labelled via an `X-Cache` header so you can monitor effectiveness.
 

@@ -13,7 +13,7 @@ curl -s https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabi
   -o server/data/kev.json
 ```
 
-The health endpoint (`/api/health`) surfaces the `catalogVersion` and `dateReleased` fields so downstream systems can monitor dataset freshness.
+The health endpoint (`/api/health`) reports the count, catalog version and release time of the active dataset under `datasets.kev`. Rebuild and deploy to use the updated fallback snapshot.
 
 ### ExploitDB snapshot
 
@@ -27,11 +27,11 @@ The health endpoint (`/api/health`) surfaces the `catalogVersion` and `dateRelea
 }
 ```
 
-To refresh the dataset, export the latest CVE-to-ExploitDB mappings from the upstream source (CSV export, API, or scraped feed), transform to the structure above, and overwrite the file. The backend reloads the snapshot at process start, so a restart is required to pick up changes.
+To refresh the dataset, export the latest CVE-to-ExploitDB mappings from the upstream source (CSV export, API, or scraped feed), transform to the structure above, and overwrite the file. Rebuild and deploy to use the updated snapshot.
 
 ## Tuning model parameters
 
-The asymmetric Laplace parameters live in `model-params/al-params.json`. Adjust `{ mu, lambda, kappa }` per category (`default`, `php`, `linux`, `windows`, ...) to calibrate the time-aware exploit probability. After editing, restart the server to load the new values.
+The asymmetric Laplace parameters live in `model-params/al-params.json`. Adjust `{ mu, lambda, kappa }` per category (`default`, `php`, `linux`, `windows`, ...) to calibrate the time-aware exploit probability. Rebuild and deploy to load the new values.
 
 
 

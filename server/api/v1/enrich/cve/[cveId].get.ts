@@ -11,6 +11,7 @@ import { getKevStatus, isInKev } from '~~/server/plugins/kev-loader';
 import type { SecScoreResponse } from '~/types/secscore.types';
 
 const CACHE_CONTROL_HEADER = 'public, max-age=3600, stale-while-revalidate=86400';
+const PROTECTED_CACHE_CONTROL_HEADER = 'private, no-store';
 const MODEL_VERSION = '1';
 
 const resolveCvssVersion = (vector: string | null, version: string | null | undefined): string | null => {
@@ -38,6 +39,7 @@ export default defineEventHandler(async (event) => {
 
     const runtimeConfig = useRuntimeConfig(event);
     const shouldVerifyTurnstile: boolean = Boolean(runtimeConfig.turnstile?.enabled && runtimeConfig.turnstile.secretKey);
+    const cacheControl = shouldVerifyTurnstile ? PROTECTED_CACHE_CONTROL_HEADER : CACHE_CONTROL_HEADER;
     if (shouldVerifyTurnstile) {
       const token = getHeader(event, 'cf-turnstile-response');
       if (!token) {
@@ -56,7 +58,7 @@ export default defineEventHandler(async (event) => {
 
     const cacheKey: string = `enrich:${cveId}`;
     const cached = lruGet<SecScoreResponse>(cacheKey);
-    if (cached) {
+    if (cached && cached.kev === isInKev(cveId)) {
       const payload: SecScoreResponse = {
         ...cached,
         cvssVersion: resolveCvssVersion(cached.cvssVector, cached.cvssVersion),
@@ -67,7 +69,7 @@ export default defineEventHandler(async (event) => {
       if (shouldUpdateCache) {
         lruSet(cacheKey, payload, CACHE_TTL_MS);
       }
-      setResponseHeader(event, 'Cache-Control', CACHE_CONTROL_HEADER);
+      setResponseHeader(event, 'Cache-Control', cacheControl);
       setResponseHeader(event, 'X-Cache', 'HIT');
       const latestKev = getKevStatus();
       if (latestKev.updatedAt) {
@@ -85,7 +87,7 @@ export default defineEventHandler(async (event) => {
     const exploits = lookupExploitDb(cveId);
 
     const category = inferCategory(metadata.cpe);
-    const modelParams = await readModelParams(category);
+    const modelParams = readModelParams(category);
 
     const publishedDate = metadata.publishedDate ? Date.parse(metadata.publishedDate) : Number.NaN;
     const now = Date.now();
@@ -138,7 +140,7 @@ export default defineEventHandler(async (event) => {
     };
 
     lruSet(cacheKey, response, CACHE_TTL_MS);
-    setResponseHeader(event, 'Cache-Control', CACHE_CONTROL_HEADER);
+    setResponseHeader(event, 'Cache-Control', cacheControl);
     setResponseHeader(event, 'X-Cache', 'MISS');
     const latestKev = getKevStatus();
     if (latestKev.updatedAt) {
@@ -169,7 +171,7 @@ defineRouteMeta({
       + '- **ExploitDB** lookup\n'
       + '- **OSV** affected package breakdown (if available)\n'
       + '- Model category & parameters used by the asymmetric Laplace CDF (μ, λ, κ)\n\n'
-      + 'The `cveId` must match the `CVE-YYYY-NNNN+` pattern (year 1999–current; numeric part ≥ 4 digits). '
+      + 'The `cveId` must match the `CVE-YYYY-NNNN+` pattern (four-digit year; numeric part ≥ 4 digits). '
       + 'Requests are validated server-side, cached (LRU), and respond with cache metadata headers.',
     parameters: [
       {
@@ -190,7 +192,7 @@ defineRouteMeta({
         headers: {
           'Cache-Control': {
             description:
-              'HTTP caching directives applied by the server (e.g., `public, max-age=3600, stale-while-revalidate=86400`).',
+              'HTTP caching directives. Turnstile-protected responses use `private, no-store`.',
             schema: { type: 'string' },
           },
           'X-Request-Id': {

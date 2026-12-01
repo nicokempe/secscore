@@ -1,10 +1,11 @@
 import { useLogger } from '~/composables/useLogger';
 import { mkdir } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
+import type { H3Event } from 'h3';
 import { defineNitroPlugin } from 'nitropack/runtime';
+import kevFallback from '~~/server/data/kev.json';
 import {
   KEV_COMPACT_PATH,
-  KEV_FALLBACK_PATH,
   KEV_FEED_URL,
   KEV_FETCH_TIMEOUT_MS,
   USER_AGENT,
@@ -21,9 +22,12 @@ import {
 import type { KevCompactFile, KevMetaValue, KevRefreshResult, KevRuntimeMetadata, KevStatus } from '~/types/kev.types';
 import type { Logger } from '~/types/logger.types';
 
-const kevCacheFilePath: string = resolve(process.cwd(), KEV_COMPACT_PATH);
-const kevFallbackFilePath: string = resolve(process.cwd(), KEV_FALLBACK_PATH);
+// Cloudflare Workers' filesystem is request-scoped, so cache the catalog in memory there.
+const kevCacheFilePath: string | null = globalThis.navigator?.userAgent === 'Cloudflare-Workers'
+  ? null
+  : resolve(process.cwd(), KEV_COMPACT_PATH);
 let kevBootstrapPromise: Promise<void> | null = null;
+let kevRefreshPromise: Promise<KevRefreshResult> | null = null;
 let hasTriggeredInitialRefresh: boolean = false;
 
 /**
@@ -37,18 +41,21 @@ async function bootstrapKevRuntime(): Promise<void> {
 /**
  * Defers the first KEV refresh until the initial request to avoid wasted work in cold starts.
  */
-function scheduleInitialRefresh(): void {
+function scheduleInitialRefresh(event: H3Event): void {
   if (hasTriggeredInitialRefresh) {
     return;
   }
   hasTriggeredInitialRefresh = true;
-  void refreshKevFromRemote();
+  event.waitUntil(refreshKevFromRemote());
 }
 
 /**
  * Creates the on-disk directory used to persist the compact KEV cache file.
  */
 async function ensureKevCacheDirectory(): Promise<void> {
+  if (!kevCacheFilePath) {
+    return;
+  }
   try {
     await mkdir(dirname(kevCacheFilePath), { recursive: true });
   }
@@ -62,48 +69,36 @@ async function ensureKevCacheDirectory(): Promise<void> {
 }
 
 /**
- * Attempts to hydrate the runtime cache from disk (cache or fallback), or initializes an empty dataset.
+ * Persists the local cache when the deployment exposes a writable filesystem.
  */
-async function hydrateKevFromLocalSources(): Promise<void> {
-  const logger: Logger = useLogger();
-  let hydrationSource: 'cache' | 'fallback' | 'empty' = 'empty';
-  let cachedCompactFile = loadCompactFromDisk(kevCacheFilePath);
-  if (cachedCompactFile) {
-    hydrationSource = 'cache';
-  }
-  if (!cachedCompactFile) {
-    const fallbackCompactFile = loadCompactFromDisk(kevFallbackFilePath);
-    if (fallbackCompactFile) {
-      cachedCompactFile = fallbackCompactFile;
-      hydrationSource = 'fallback';
-      try {
-        await saveCompactToDisk(kevCacheFilePath, cachedCompactFile);
-      }
-      catch (error) {
-        const errorMessage: string = error instanceof Error ? error.message : String(error);
-        logger.warn('kev.cache_write_failed', {
-          error: errorMessage,
-        });
-      }
-    }
-  }
-
-  if (cachedCompactFile) {
-    hydrateRuntime(cachedCompactFile);
-    logger.info('kev.bootstrap', {
-      source: hydrationSource,
-      count: cachedCompactFile.items.length,
-      updatedAt: cachedCompactFile.updatedAt,
-    });
+async function persistKevCache(compact: KevCompactFile): Promise<void> {
+  if (!kevCacheFilePath) {
     return;
   }
+  try {
+    await saveCompactToDisk(kevCacheFilePath, compact);
+  }
+  catch (error) {
+    const errorMessage = error instanceof Error ? error.message : String(error);
+    useLogger().warn('kev.cache_write_failed', { error: errorMessage });
+  }
+}
 
-  const emptyCompactFile: KevCompactFile = {
-    updatedAt: new Date().toISOString(),
-    items: [],
-  };
-  hydrateRuntime(emptyCompactFile);
-  logger.warn('kev.bootstrap_missing', { source: hydrationSource });
+/**
+ * Hydrates the runtime cache from disk or the snapshot bundled with the server.
+ */
+async function hydrateKevFromLocalSources(): Promise<void> {
+  const cachedCompactFile = kevCacheFilePath ? loadCompactFromDisk(kevCacheFilePath) : null;
+  const compact = cachedCompactFile ?? buildCompactFromFull(kevFallback);
+  hydrateRuntime(compact);
+  if (!cachedCompactFile) {
+    await persistKevCache(compact);
+  }
+  useLogger().info('kev.bootstrap', {
+    source: cachedCompactFile ? 'cache' : 'fallback',
+    count: compact.items.length,
+    updatedAt: compact.updatedAt,
+  });
 }
 
 /**
@@ -138,26 +133,6 @@ function applyResponseHeadersToCompactFile(base: KevCompactFile, response: Respo
 }
 
 /**
- * Performs a fetch with an explicit timeout using `AbortController` for hard cancellations.
- */
-async function fetchKevWithTimeout(requestUrl: string, requestHeaders: Headers): Promise<Response> {
-  const controller = new AbortController();
-  const timeout = setTimeout((): void => {
-    controller.abort();
-  }, KEV_FETCH_TIMEOUT_MS);
-  try {
-    const response: Response = await fetch(requestUrl, {
-      headers: requestHeaders,
-      signal: controller.signal,
-    });
-    return response;
-  }
-  finally {
-    clearTimeout(timeout);
-  }
-}
-
-/**
  * Determines whether a CVE identifier is currently listed in CISA KEV.
  */
 export function isInKev(cveId: string): boolean {
@@ -177,6 +152,7 @@ export function getKevMeta(cveId: string): KevMetaValue | undefined {
 export function getKevStatus(): KevStatus {
   const metadata: KevRuntimeMetadata = getRuntimeMetadata();
   return {
+    catalogVersion: metadata.catalogVersion,
     count: getKevSet().size,
     updatedAt: metadata.updatedAt,
     etag: metadata.etag,
@@ -200,11 +176,13 @@ export async function ensureKevInitialized(): Promise<void> {
 /**
  * Fetches the latest KEV dataset, updating caches and persisting to disk.
  */
-export async function refreshKevFromRemote(): Promise<KevRefreshResult> {
+async function performKevRefresh(): Promise<KevRefreshResult> {
   const logger: Logger = useLogger();
   try {
-    const requestHeaders: Headers = buildKevRequestHeaders();
-    const kevResponse: Response = await fetchKevWithTimeout(KEV_FEED_URL, requestHeaders);
+    const kevResponse = await fetch(KEV_FEED_URL, {
+      headers: buildKevRequestHeaders(),
+      signal: AbortSignal.timeout(KEV_FETCH_TIMEOUT_MS),
+    });
     if (kevResponse.status === 304) {
       const runtimeMetadata: KevRuntimeMetadata = getRuntimeMetadata();
       logger.info('kev.refresh', {
@@ -219,13 +197,9 @@ export async function refreshKevFromRemote(): Promise<KevRefreshResult> {
       throw new Error(`Unexpected response: ${kevResponse.status}`);
     }
     const kevPayload = (await kevResponse.json()) as unknown;
-    const baseCompactFile: KevCompactFile = applyResponseHeadersToCompactFile(buildCompactFromFull(kevPayload), kevResponse);
-    const updatedCompactFile: KevCompactFile = {
-      ...baseCompactFile,
-      updatedAt: new Date().toISOString(),
-    };
-    await saveCompactToDisk(kevCacheFilePath, updatedCompactFile);
+    const updatedCompactFile = applyResponseHeadersToCompactFile(buildCompactFromFull(kevPayload), kevResponse);
     hydrateRuntime(updatedCompactFile);
+    await persistKevCache(updatedCompactFile);
     logger.info('kev.refresh', {
       changed: true,
       status: kevResponse.status,
@@ -245,11 +219,19 @@ export async function refreshKevFromRemote(): Promise<KevRefreshResult> {
   }
 }
 
+/** Shares an in-flight KEV refresh between requests and scheduled tasks. */
+export function refreshKevFromRemote(): Promise<KevRefreshResult> {
+  kevRefreshPromise ??= performKevRefresh().finally(() => {
+    kevRefreshPromise = null;
+  });
+  return kevRefreshPromise;
+}
+
 export default defineNitroPlugin((nitroApp): void => {
-  nitroApp.hooks.hook('request', async (): Promise<void> => {
+  nitroApp.hooks.hook('request', async (event): Promise<void> => {
     try {
       await ensureKevInitialized();
-      scheduleInitialRefresh();
+      scheduleInitialRefresh(event);
     }
     catch (error) {
       const logger: Logger = useLogger();

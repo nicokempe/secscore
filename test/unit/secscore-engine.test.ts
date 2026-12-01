@@ -43,6 +43,23 @@ describe('inferCategory', (): void => {
       ]),
     ).toBe('php');
   });
+
+  it('uses the ASP.NET category for the affected Microsoft application', (): void => {
+    expect(inferCategory(['cpe:2.3:a:microsoft:asp.net_core:9.0.0:*:*:*:*:*:*:*'])).toBe('asp');
+    expect(inferCategory(['cpe:/a:microsoft:asp.net:4.8'])).toBe('asp');
+    expect(inferCategory(['cpe:2.3:a:vendor\\:name:asp.net:4.8:*:*:*:*:*:*:*'])).toBe('asp');
+  });
+
+  it('does not classify a vendor or version containing ASP.NET as the application', (): void => {
+    expect(inferCategory(['cpe:/a:aspnet:widget:1.0'])).toBe('default');
+    expect(inferCategory(['cpe:/a:example:widget:aspnet'])).toBe('default');
+  });
+
+  it('detects the hardware part in both formats without treating BIOS as iOS', (): void => {
+    expect(inferCategory(['cpe:/h:example:router:1.0'])).toBe('hardware');
+    expect(inferCategory(['cpe:2.3:h:example:router_bios:1.0:*:*:*:*:*:*:*'])).toBe('hardware');
+    expect(inferCategory(['cpe:2.3:o:apple:ios:18.0:*:*:*:*:*:*:*'])).toBe('ios');
+  });
 });
 
 describe('asymmetricLaplaceCdf', (): void => {

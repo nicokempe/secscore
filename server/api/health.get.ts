@@ -2,6 +2,20 @@ import os from 'os';
 import packageInfo from '../../package.json';
 import { getKevStatus } from '~~/server/plugins/kev-loader';
 
+/** Reads process CPU times when the deployment runtime exposes them. */
+function readCpuTimes(): { user_time: string | null, system_time: string | null } {
+  try {
+    const usage = process.cpuUsage();
+    return {
+      user_time: `${(usage.user / 1000).toFixed(2)} ms`,
+      system_time: `${(usage.system / 1000).toFixed(2)} ms`,
+    };
+  }
+  catch {
+    return { user_time: null, system_time: null };
+  }
+}
+
 /**
  * GET /api/health
  *
@@ -16,11 +30,13 @@ export default defineEventHandler(async () => {
 
   // Gather system information
   const uptime: number = process.uptime();
+  const hasUptime = uptime > 0;
   const currentTimestamp: string = new Date().toISOString();
   const resolvedTimezone: string = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const memoryUsage = process.memoryUsage();
-  const cpuUsage = process.cpuUsage();
-  const freeMemoryPercentage: string = ((os.freemem() / os.totalmem()) * 100).toFixed(2);
+  const totalMemory = os.totalmem();
+  const freeMemory = os.freemem();
+  const freeMemoryPercentage = totalMemory > 0 ? (freeMemory / totalMemory) * 100 : null;
   const nodeVersion: string = process.version;
 
   // Define thresholds for health conditions
@@ -31,8 +47,8 @@ export default defineEventHandler(async () => {
 
   // Check for health conditions
   const healthIssueFlags = {
-    low_memory: parseFloat(freeMemoryPercentage) < healthThresholds.min_free_memory_percentage,
-    short_uptime: uptime < healthThresholds.min_uptime,
+    low_memory: freeMemoryPercentage !== null && freeMemoryPercentage < healthThresholds.min_free_memory_percentage,
+    short_uptime: hasUptime && uptime < healthThresholds.min_uptime,
   };
 
   // Determine health status based on conditions
@@ -62,17 +78,19 @@ export default defineEventHandler(async () => {
     time: {
       current_time: currentTimestamp,
       timezone: resolvedTimezone,
-      uptime: {
-        days: uptimeDays,
-        hours: uptimeHours,
-        minutes: uptimeMinutes,
-        seconds: uptimeSeconds,
-      },
+      uptime: hasUptime
+        ? {
+          days: uptimeDays,
+          hours: uptimeHours,
+          minutes: uptimeMinutes,
+          seconds: uptimeSeconds,
+        }
+        : null,
     },
     memory: {
-      total: `${(os.totalmem() / 1024 / 1024).toFixed(2)} MB`,
-      free: `${(os.freemem() / 1024 / 1024).toFixed(2)} MB`,
-      free_percentage: `${freeMemoryPercentage}%`,
+      total: totalMemory > 0 ? `${(totalMemory / 1024 / 1024).toFixed(2)} MB` : null,
+      free: totalMemory > 0 ? `${(freeMemory / 1024 / 1024).toFixed(2)} MB` : null,
+      free_percentage: freeMemoryPercentage !== null ? `${freeMemoryPercentage.toFixed(2)}%` : null,
       rss: `${(memoryUsage.rss / 1024 / 1024).toFixed(2)} MB`,
       heap: {
         total: `${(memoryUsage.heapTotal / 1024 / 1024).toFixed(2)} MB`,
@@ -83,8 +101,7 @@ export default defineEventHandler(async () => {
     },
     cpu: {
       count: os.cpus().length,
-      user_time: `${(cpuUsage.user / 1000).toFixed(2)} ms`,
-      system_time: `${(cpuUsage.system / 1000).toFixed(2)} ms`,
+      ...readCpuTimes(),
     },
     system: {
       hostname: os.hostname(),
@@ -96,7 +113,7 @@ export default defineEventHandler(async () => {
     },
     datasets: {
       kev: {
-        catalogVersion: null,
+        catalogVersion: kevStatus.catalogVersion ?? null,
         lastUpdated: kevStatus.updatedAt ?? null,
         count: kevStatus.count,
       },
@@ -153,6 +170,7 @@ defineRouteMeta({
                     timezone: { type: 'string' },
                     uptime: {
                       type: 'object',
+                      nullable: true,
                       properties: {
                         days: { type: 'number' },
                         hours: { type: 'number' },
@@ -165,9 +183,9 @@ defineRouteMeta({
                 memory: {
                   type: 'object',
                   properties: {
-                    total: { type: 'string', description: 'e.g. "16384.00 MB"' },
-                    free: { type: 'string' },
-                    free_percentage: { type: 'string', example: '42.37%' },
+                    total: { type: 'string', nullable: true, description: 'e.g. "16384.00 MB"' },
+                    free: { type: 'string', nullable: true },
+                    free_percentage: { type: 'string', nullable: true, example: '42.37%' },
                     rss: { type: 'string' },
                     heap: {
                       type: 'object',
@@ -184,8 +202,8 @@ defineRouteMeta({
                   type: 'object',
                   properties: {
                     count: { type: 'number' },
-                    user_time: { type: 'string', example: '123.45 ms' },
-                    system_time: { type: 'string', example: '67.89 ms' },
+                    user_time: { type: 'string', nullable: true, example: '123.45 ms' },
+                    system_time: { type: 'string', nullable: true, example: '67.89 ms' },
                   },
                 },
                 system: {
@@ -268,8 +286,8 @@ defineRouteMeta({
                   },
                   datasets: {
                     kev: {
-                      catalogVersion: null,
-                      lastUpdated: '2025-09-25T16:17:38.0447Z',
+                      catalogVersion: '2025.09.25',
+                      lastUpdated: '2025-09-25T16:17:38.044Z',
                       count: 1250,
                     },
                   },

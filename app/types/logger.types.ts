@@ -15,7 +15,6 @@ export type GlobalWithUseRoute = typeof globalThis & {
   useRoute?: () => LoggerRouteInfo
 };
 
-// eslint-disable-next-line no-unused-vars -- named parameters improve generated documentation
 type LoggerMethod = (message: string, meta?: LogMeta) => void;
 
 /** Public logger interface exposing synchronous methods. */
