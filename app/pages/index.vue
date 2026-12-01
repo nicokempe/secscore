@@ -15,12 +15,15 @@
           class="max-w-md mx-auto"
           @submit.prevent="analyzeCve"
         >
-          <div class="flex gap-3">
-            <div class="flex-1">
+          <div class="flex flex-col gap-3 sm:flex-row">
+            <div class="min-w-0 flex-1">
               <input
                 v-model="cveInput"
                 type="text"
                 placeholder="CVE-2024-12345"
+                aria-label="CVE identifier"
+                :aria-invalid="Boolean(inputError)"
+                :aria-describedby="inputError ? 'cve-input-error' : undefined"
                 :disabled="isLoading"
                 class="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-lg text-neutral-100 placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-cyan-500 focus:border-transparent disabled:opacity-50 disabled:cursor-not-allowed"
                 :class="{ 'border-red-500': inputError }"
@@ -52,12 +55,15 @@
           </div>
           <p
             v-if="inputError"
+            id="cve-input-error"
+            role="alert"
             class="text-red-400 text-sm mt-2 text-left"
           >
             {{ inputError }}
           </p>
           <p
             v-if="apiError"
+            role="alert"
             class="text-red-400 text-sm mt-2 text-left"
           >
             {{ apiError }}
@@ -115,6 +121,7 @@
       <!-- Not Found State -->
       <div
         v-if="notFound && !isLoading"
+        role="status"
         class="glass-card p-8 mb-8 border border-red-500/30 bg-red-500/5"
       >
         <div class="flex items-start gap-4">
@@ -167,8 +174,8 @@
                 A time-aware threat score combining multiple security signals:
               </p>
               <ul class="text-neutral-300 text-xs space-y-1">
-                <li>• CVSS base score ({{ currentData.cvssBase }})</li>
-                <li>• EPSS exploit probability ({{ (currentData.epss?.score || 0).toFixed(2) }})</li>
+                <li>• CVSS base score ({{ currentData.cvssBase ?? 'Unavailable' }})</li>
+                <li>• EPSS exploit probability ({{ epssScoreLabel }})</li>
                 <li>• Time-decay modeling</li>
                 <li>• Public exploit availability</li>
               </ul>
@@ -217,7 +224,7 @@
               CVSS Base
             </p>
             <p class="text-neutral-100 font-medium">
-              {{ currentData.cvssBase }}
+              {{ currentData.cvssBase ?? 'Unavailable' }}
             </p>
             <div class="tooltip">
               <h4 class="font-semibold text-white mb-1">
@@ -241,7 +248,7 @@
                 CVSS Version
               </h4>
               <p class="text-neutral-300 text-sm">
-                Identifies whether the vulnerability was scored with CVSS v3.x or v4.0.
+                Identifies the CVSS specification used for this score.
               </p>
               <p
                 class="text-neutral-100 font-medium break-words text-xs max-h-16 overflow-auto whitespace-pre-wrap rounded-md bg-neutral-900/40 border border-white/10 p-2"
@@ -257,14 +264,14 @@
               EPSS Score
             </p>
             <p class="text-neutral-100 font-medium">
-              {{ (currentData.epss?.score || 0).toFixed(2) }}
+              {{ epssScoreLabel }}
             </p>
             <div class="tooltip">
               <h4 class="font-semibold text-white mb-1">
                 EPSS Score
               </h4>
               <p class="text-neutral-300 text-sm">
-                Exploit Prediction Scoring System - probability (0-1) that this vulnerability will be exploited in the wild within 30 days.
+                Exploit Prediction Scoring System - estimated probability that this vulnerability will be exploited in the wild within 30 days.
               </p>
             </div>
           </div>
@@ -374,7 +381,7 @@
                 NVD
               </p>
               <p class="text-neutral-400 text-xs">
-                Active
+                {{ currentData.publishedDate ? 'Record found' : 'Publication date unavailable' }}
               </p>
               <div class="tooltip">
                 <h4 class="font-semibold text-white mb-1">
@@ -394,14 +401,14 @@
                 EPSS
               </p>
               <p class="text-neutral-400 text-xs">
-                {{ ((currentData.epss?.percentile || 0) * 100).toFixed(0) }}th %ile
+                {{ epssPercentile === null ? 'Unavailable' : `Percentile ${epssPercentile}` }}
               </p>
               <div class="tooltip">
                 <h4 class="font-semibold text-white mb-1">
                   Exploit Prediction Scoring System
                 </h4>
                 <p class="text-neutral-300 text-sm">
-                  Machine learning model that predicts the likelihood of exploitation. This vulnerability ranks in the {{ ((currentData.epss?.percentile || 0) * 100).toFixed(0) }}th percentile.
+                  Machine learning model that predicts the likelihood of exploitation. {{ epssPercentile === null ? 'FIRST EPSS data is unavailable for this CVE.' : `EPSS percentile for this CVE: ${epssPercentile}.` }}
                 </p>
               </div>
             </div>
@@ -421,7 +428,7 @@
                   Known Exploited Vulnerabilities
                 </h4>
                 <p class="text-neutral-300 text-sm">
-                  CISA's authoritative list of vulnerabilities known to be actively exploited by malicious actors. {{ currentData.kev ? 'This CVE is actively being exploited.' : 'No active exploitation detected yet.' }}
+                  CISA's catalog of vulnerabilities with evidence of exploitation. {{ currentData.kev ? 'The catalog lists this CVE.' : 'The catalog has no entry for this CVE.' }}
                 </p>
               </div>
             </div>
@@ -454,14 +461,14 @@
                 OSV
               </p>
               <p class="text-neutral-400 text-xs">
-                {{ osvPackagesCount > 0 ? `${osvPackagesCount} package${osvPackagesCount === 1 ? '' : 's'}` : 'No advisories' }}
+                {{ osvPackagesCount > 0 ? `${osvPackagesCount} package${osvPackagesCount === 1 ? '' : 's'}` : 'No package data' }}
               </p>
               <div class="tooltip">
                 <h4 class="font-semibold text-white mb-1">
                   Open Source Vulnerabilities
                 </h4>
                 <p class="text-neutral-300 text-sm">
-                  Google's database of vulnerabilities affecting open source projects. {{ osvPackagesCount > 0 ? `OSV lists ${osvPackagesCount} affected package${osvPackagesCount === 1 ? '' : 's'} for this CVE.` : 'No OSV packages are currently linked to this CVE.' }}
+                  Google's database of vulnerabilities affecting open source projects. {{ osvPackagesCount > 0 ? `OSV lists ${osvPackagesCount} affected package${osvPackagesCount === 1 ? '' : 's'} for this CVE.` : 'No OSV package data is available for this CVE.' }}
                 </p>
               </div>
             </div>
@@ -608,6 +615,7 @@
 <script setup lang="ts">
 import { BoltIcon, CheckIcon, ClockIcon, ExclamationTriangleIcon, FireIcon, MagnifyingGlassCircleIcon, PlusIcon, ShieldCheckIcon } from '@heroicons/vue/20/solid';
 import type { OsvRangeEvent, OsvVersionRange, SecScoreResponse } from '~/types/secscore.types';
+import { isValidCve } from '~/utils/validators';
 
 const cveInput = ref('');
 const inputError = ref('');
@@ -645,7 +653,18 @@ const currentData = computed(() => secscoreData.value);
 
 const osvPackagesCount = computed(() => currentData.value?.osv?.length ?? 0);
 
-const cveIdentifierPattern = /^CVE-\d{4}-\d{4,}$/;
+const epssScoreLabel = computed(() => {
+  const score = currentData.value?.epss?.score;
+  if (score === undefined) return 'Unavailable';
+
+  const percentage = score * 100;
+  return percentage > 0 && percentage < 0.01 ? '<0.01%' : `${percentage.toFixed(2)}%`;
+});
+
+const epssPercentile = computed(() => {
+  const percentile = currentData.value?.epss?.percentile;
+  return percentile === undefined ? null : Math.round(percentile * 100);
+});
 
 const stopLoadingProgressTimers = () => {
   if (loadingStepInterval) {
@@ -722,6 +741,8 @@ const completeLoadingProgressSequence = async (finalMessage: string) =>
   });
 
 const analyzeCve = async () => {
+  if (isLoading.value) return;
+
   inputError.value = '';
   apiError.value = '';
 
@@ -732,7 +753,7 @@ const analyzeCve = async () => {
 
   const normalizedCveIdentifier = cveInput.value.trim().toUpperCase();
 
-  if (!cveIdentifierPattern.test(normalizedCveIdentifier)) {
+  if (!isValidCve(normalizedCveIdentifier)) {
     inputError.value = 'Invalid CVE format. Use format: CVE-YYYY-NNNN';
     return;
   }
@@ -762,6 +783,7 @@ const analyzeCve = async () => {
 
     const enrichmentResponse = await $fetch<SecScoreResponse>(`/api/v1/enrich/cve/${encodeURIComponent(normalizedCveIdentifier)}`, {
       headers,
+      retry: isTurnstileEnabled.value ? 0 : undefined,
     });
     secscoreData.value = enrichmentResponse;
     shouldShowResults = true;
@@ -793,10 +815,15 @@ const analyzeCve = async () => {
 
 const formatDateOrFallback = (dateString: string | null): string => {
   if (!dateString) return 'N/A';
-  return new Date(dateString).toLocaleDateString('en-US', {
+
+  const date = new Date(dateString);
+  if (!Number.isFinite(date.getTime())) return 'N/A';
+
+  return date.toLocaleDateString('en-US', {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
+    timeZone: 'UTC',
   });
 };
 
@@ -807,19 +834,16 @@ const extractStatusCodeFromError = (error: unknown): number | null => {
     return null;
   }
 
-  if (typeof (error as { statusCode?: unknown }).statusCode === 'number') {
-    return (error as { statusCode: number }).statusCode;
+  if (typeof error.statusCode === 'number') {
+    return error.statusCode;
   }
 
-  if (typeof (error as { status?: unknown }).status === 'number') {
-    return (error as { status: number }).status;
+  if (typeof error.status === 'number') {
+    return error.status;
   }
 
-  if ('response' in error) {
-    const response = (error as { response?: unknown }).response;
-    if (isNonNullRecord(response) && typeof response.status === 'number') {
-      return response.status;
-    }
+  if (isNonNullRecord(error.response) && typeof error.response.status === 'number') {
+    return error.response.status;
   }
 
   return null;
@@ -830,24 +854,19 @@ const resolveErrorMessageFromUnknown = (error: unknown): string => {
     return error;
   }
 
-  if (error instanceof Error && error.message) {
-    return error.message;
-  }
-
   if (isNonNullRecord(error)) {
-    if ('data' in error) {
-      const data = (error as { data?: unknown }).data;
-      if (isNonNullRecord(data) && typeof data.message === 'string') {
-        return data.message;
-      }
+    const data = error.data;
+    if (isNonNullRecord(data)) {
+      if (typeof data.statusMessage === 'string' && data.statusMessage) return data.statusMessage;
+      if (typeof data.message === 'string' && data.message) return data.message;
     }
 
-    if ('statusMessage' in error && typeof (error as { statusMessage?: unknown }).statusMessage === 'string') {
-      return (error as { statusMessage: string }).statusMessage;
+    if (typeof error.statusMessage === 'string' && error.statusMessage) {
+      return error.statusMessage;
     }
 
-    if ('message' in error && typeof (error as { message?: unknown }).message === 'string') {
-      return (error as { message: string }).message;
+    if (typeof error.message === 'string' && error.message) {
+      return error.message;
     }
   }
 
@@ -920,16 +939,10 @@ const inferCvssVersion = (vector: string): string | null => {
 };
 
 const resolveCvssVersionLabel = (vector: string | null, version: string | null): string => {
-  if (!vector) {
-    return 'N/A';
-  }
+  const derivedVersion = version ?? (vector ? inferCvssVersion(vector) : null);
+  if (derivedVersion) return `v${derivedVersion}`;
 
-  const derivedVersion = version ?? inferCvssVersion(vector);
-  if (!derivedVersion) {
-    return 'Unknown';
-  }
-
-  return `v${derivedVersion}`;
+  return vector ? 'Unknown' : 'N/A';
 };
 
 const formatExploitProbability = (value: number): string => {

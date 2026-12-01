@@ -6,6 +6,7 @@ export interface KevCompactEntry {
 }
 
 export interface KevCompactFile {
+  catalogVersion?: string
   etag?: string
   lastModified?: string
   updatedAt: string
@@ -19,16 +20,20 @@ export interface KevMetaValue {
 }
 
 export interface KevRuntimeMetadata {
+  catalogVersion?: string
   etag?: string
   lastModified?: string
   updatedAt?: string
 }
 
 export interface KevFullFile {
+  catalogVersion?: unknown
+  dateReleased?: unknown
   vulnerabilities?: unknown
 }
 
 export interface KevCompactCandidate {
+  catalogVersion?: unknown
   etag?: unknown
   lastModified?: unknown
   updatedAt?: unknown
@@ -36,6 +41,7 @@ export interface KevCompactCandidate {
 }
 
 export interface KevStatus {
+  catalogVersion?: string
   count: number
   updatedAt?: string
   etag?: string

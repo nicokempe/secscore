@@ -11,6 +11,20 @@ const CVSS_V4_EXPLOIT_MATURITY: Record<string, number> = {
   U: 0.9,
 };
 
+/** Platform identity fields shared by both CPE string formats. */
+interface CpeIdentity {
+  part: string
+  vendor: string
+  product: string
+}
+
+/** Extracts the CPE 2.2 URI or 2.3 formatted-string identity, respecting escaped separators. */
+function parseCpeIdentity(entry: string): CpeIdentity | null {
+  const match: RegExpMatchArray | null = entry.match(/^cpe:(?:\/|2\.3:)([aoh]):((?:\\.|[^:\\])+):((?:\\.|[^:\\])+)(?::|$)/);
+  const [, part, vendor, product] = match ?? [];
+  return part && vendor && product ? { part, vendor, product } : null;
+}
+
 /**
  * Restricts a numeric value to a closed interval.
  *
@@ -96,9 +110,10 @@ export function inferCategory(cpeList: string[]): string {
   }
 
   const normalizedCpeEntries: string[] = cpeList.map(cpe => cpe.toLowerCase());
+  const cpeIdentities: CpeIdentity[] = normalizedCpeEntries.map(parseCpeIdentity).filter(identity => identity !== null);
   const cpeIncludesNeedle = (needle: string): boolean => normalizedCpeEntries.some(entry => entry.includes(needle));
 
-  // 1. PHP-centric stacks and CMS ecosystems.
+  // PHP-centric stacks and CMS ecosystems.
   if (cpeIncludesNeedle('php')) {
     return 'php';
   }
@@ -106,48 +121,48 @@ export function inferCategory(cpeList: string[]): string {
     return 'webapps';
   }
 
-  // 2. Microsoft Windows platforms.
+  // ASP.NET uses its own model even when published under the Microsoft vendor.
+  if (cpeIdentities.some(({ part, product }) => part === 'a' && /^asp(?:\.net|net)(?:_|$)/.test(product))) {
+    return 'asp';
+  }
+
+  // Microsoft Windows platforms.
   if (normalizedCpeEntries.some(entry => entry.includes('microsoft') || entry.includes('windows'))) {
     return 'windows';
   }
 
-  // 3. Linux kernels and distributions.
+  // Linux kernels and distributions.
   if (normalizedCpeEntries.some(entry => entry.includes('linux') || entry.includes('kernel'))) {
     return 'linux';
   }
 
-  // 4. Mobile and desktop operating systems.
+  // Mobile and desktop operating systems.
   if (normalizedCpeEntries.some(entry => entry.includes('android') || entry.includes('google:android'))) {
     return 'android';
   }
-  if (normalizedCpeEntries.some(entry => entry.includes('apple:iphone_os') || entry.includes('ios'))) {
+  if (cpeIdentities.some(({ part, vendor, product }) => part === 'o' && vendor === 'apple' && (product === 'iphone_os' || product === 'ios'))) {
     return 'ios';
   }
   if (normalizedCpeEntries.some(entry => entry.includes('apple:mac_os_x') || entry.includes('macos'))) {
     return 'macos';
   }
 
-  // 5. Language/runtime specific ecosystems.
+  // Language/runtime specific ecosystems.
   if (normalizedCpeEntries.some(entry => entry.includes('oracle:java') || entry.includes(':java') || entry.includes('openjdk') || entry.includes('jdk'))) {
     return 'java';
   }
 
-  // 6. Explicit DoS indicators.
+  // Explicit DoS indicators.
   if (normalizedCpeEntries.some(entry => entry.includes('denial_of_service') || entry.includes(':dos') || entry.includes('/dos'))) {
     return 'dos';
   }
 
-  // 7. ASP.NET applications.
-  if (normalizedCpeEntries.some(entry => entry.includes('asp.net') || entry.includes('aspnet'))) {
-    return 'asp';
-  }
-
-  // 8. Hardware and firmware indicators.
-  if (normalizedCpeEntries.some(entry => entry.includes(':h:') || entry.includes('firmware') || entry.includes('hardware'))) {
+  // Hardware and firmware indicators.
+  if (cpeIdentities.some(({ part }) => part === 'h') || cpeIncludesNeedle('firmware') || cpeIncludesNeedle('hardware')) {
     return 'hardware';
   }
 
-  // 9. Explicit remote/local hints fall back to coarse categories.
+  // Explicit remote/local hints fall back to coarse categories.
   if (normalizedCpeEntries.some(entry => entry.includes('remote'))) {
     return 'remote';
   }

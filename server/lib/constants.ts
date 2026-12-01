@@ -24,11 +24,6 @@ export const FETCH_TIMEOUT_MS = 5000;
 export const UPSTREAM_USER_AGENT = 'secscore-poc/1';
 
 /**
- * Relative path to the asymmetric Laplace parameter JSON file bundled with the service.
- */
-export const AL_PARAMS_FILE = 'model-params/al-params.json';
-
-/**
  * CVSS v3.1 Exploit Code Maturity minimum factor ("Unproven").
  */
 export const E_MIN_V31 = 0.91;
@@ -62,11 +57,6 @@ export const KEV_FEED_URL = 'https://www.cisa.gov/sites/default/files/feeds/know
  * Filesystem path to the compact KEV cache used for quick reloads.
  */
 export const KEV_COMPACT_PATH = 'server/.cache/kev-compact.json';
-
-/**
- * Filesystem path to the bundled KEV fallback dataset tracked in git.
- */
-export const KEV_FALLBACK_PATH = 'server/data/kev.json';
 
 /**
  * Maximum time in milliseconds to wait for the remote KEV feed.

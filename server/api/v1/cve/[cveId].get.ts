@@ -53,7 +53,7 @@ defineRouteMeta({
     summary: 'Get CVE metadata by ID',
     description:
       'Returns normalized CVE metadata sourced from NVD. '
-      + 'The identifier must match `CVE-YYYY-NNNN+` (year 1999–current; numeric portion ≥ 4 digits). '
+      + 'The identifier must match `CVE-YYYY-NNNN+` (four-digit year; numeric portion ≥ 4 digits). '
       + 'Pattern validation happens server-side to protect upstream services. '
       + 'Responses are cached (LRU) and include caching headers for clients and proxies.',
     parameters: [

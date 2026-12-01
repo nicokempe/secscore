@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
+import { rename, rm, writeFile } from 'node:fs/promises';
 import type {
   KevCompactCandidate,
   KevCompactEntry,
@@ -11,6 +12,7 @@ import type {
 
 const kevSet: Set<string> = new Set<string>();
 const kevMeta: Map<string, KevMetaValue> = new Map<string, KevMetaValue>();
+let currentCatalogVersion: string | undefined;
 let currentEtag: string | undefined;
 let currentLastModified: string | undefined;
 let currentUpdatedAt: string | undefined;
@@ -98,6 +100,7 @@ function normalizeFromCompact(payload: KevCompactCandidate): KevCompactFile {
     items.push(entry);
   }
   return {
+    catalogVersion: toStringOrUndefined(payload.catalogVersion),
     etag: toStringOrUndefined(payload.etag),
     lastModified: toStringOrUndefined(payload.lastModified),
     updatedAt,
@@ -109,15 +112,24 @@ function normalizeFromCompact(payload: KevCompactCandidate): KevCompactFile {
  * Produces the service's compact KEV format from either upstream or cached payloads.
  */
 export function buildCompactFromFull(payload: unknown): KevCompactFile {
-  if (isRecord(payload) && 'items' in payload) {
-    return normalizeFromCompact(payload as KevCompactCandidate);
-  }
-  if (isRecord(payload) && 'vulnerabilities' in payload) {
-    const items: KevCompactEntry[] = normalizeFromVulnerabilities(payload as KevFullFile);
-    return {
-      updatedAt: new Date().toISOString(),
-      items,
-    };
+  if (isRecord(payload)) {
+    if (Array.isArray(payload.items)) {
+      const compact = normalizeFromCompact(payload);
+      if (compact.items.length > 0) {
+        return compact;
+      }
+    }
+    if (Array.isArray(payload.vulnerabilities)) {
+      const items = normalizeFromVulnerabilities(payload);
+      if (items.length > 0) {
+        const releaseTime = Date.parse(toStringOrUndefined(payload.dateReleased) ?? '');
+        return {
+          catalogVersion: toStringOrUndefined(payload.catalogVersion),
+          updatedAt: (Number.isFinite(releaseTime) ? new Date(releaseTime) : new Date()).toISOString(),
+          items,
+        };
+      }
+    }
   }
   throw new Error('Invalid KEV payload');
 }
@@ -136,6 +148,7 @@ export function hydrateRuntime(compact: KevCompactFile): void {
       product: item.product,
     });
   }
+  currentCatalogVersion = compact.catalogVersion;
   currentEtag = compact.etag;
   currentLastModified = compact.lastModified;
   currentUpdatedAt = compact.updatedAt;
@@ -160,6 +173,7 @@ export function getKevMetaMap(): ReadonlyMap<string, KevMetaValue> {
  */
 export function getRuntimeMetadata(): KevRuntimeMetadata {
   return {
+    catalogVersion: currentCatalogVersion,
     etag: currentEtag,
     lastModified: currentLastModified,
     updatedAt: currentUpdatedAt,
@@ -185,5 +199,13 @@ export function loadCompactFromDisk(path: string): KevCompactFile | null {
  */
 export async function saveCompactToDisk(path: string, compact: KevCompactFile): Promise<void> {
   const serialized: string = JSON.stringify(compact, null, 2);
-  await writeFile(path, `${serialized}\n`, 'utf8');
+  const pendingPath = `${path}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(pendingPath, `${serialized}\n`, 'utf8');
+    await rename(pendingPath, path);
+  }
+  catch (error) {
+    await rm(pendingPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
 }

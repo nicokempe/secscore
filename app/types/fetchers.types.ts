@@ -21,11 +21,17 @@ export interface NvdCvssMetric {
 
 export interface NvdCpeMatch {
   criteria?: string
+  vulnerable?: boolean
 }
 
 export interface NvdConfigurationNode {
   cpeMatch?: NvdCpeMatch[]
-  children?: NvdConfigurationNode[]
+  negate?: boolean
+}
+
+export interface NvdConfiguration {
+  nodes?: NvdConfigurationNode[]
+  negate?: boolean
 }
 
 export interface NvdCve {
@@ -39,7 +45,7 @@ export interface NvdCve {
     cvssMetricV40?: NvdCvssMetric[]
     cvssMetricV2?: NvdCvssMetric[]
   }
-  configurations?: { nodes?: NvdConfigurationNode[] }
+  configurations?: NvdConfiguration[]
 }
 
 export interface NvdVulnerability {
@@ -48,12 +54,6 @@ export interface NvdVulnerability {
 
 export interface NvdResponse {
   vulnerabilities?: NvdVulnerability[]
-}
-
-export interface ExploitDbRecord {
-  url?: string
-  publishedDate?: string
-  cveId?: string
 }
 
 export interface OsvEvent {
